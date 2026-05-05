@@ -2,14 +2,17 @@ import logging
 from dataclasses import dataclass
 
 from django.contrib.auth.models import User
+from django.db import transaction
 from django.utils import timezone
 
-from bookmarks.models import Bookmark, Tag
+from bookmarks.models import Bookmark, ImportSession, Tag
 from bookmarks.services import tasks
 from bookmarks.services.parser import NetscapeBookmark, parse
 from bookmarks.utils import normalize_url, parse_timestamp
 
 logger = logging.getLogger(__name__)
+
+BATCH_SIZE = 1000
 
 
 @dataclass
@@ -72,24 +75,162 @@ def import_netscape_html(
     parse_end = timezone.now()
     logger.debug(f"Parse duration: {parse_end - import_start}")
 
-    # Create and cache all tags beforehand
-    _create_missing_tags(netscape_bookmarks, user)
-    tag_cache = TagCache(user)
+    import_session = ImportSession.objects.create(
+        user=user,
+        total_bookmarks=len(netscape_bookmarks),
+        status=ImportSession.STATUS_RUNNING,
+    )
 
-    # Split bookmarks to import into batches, to keep memory usage for bulk operations manageable
-    batches = _get_batches(netscape_bookmarks, 200)
-    for batch in batches:
-        _import_batch(batch, user, options, tag_cache, result)
+    try:
+        _create_missing_tags(netscape_bookmarks, user)
+        tag_cache = TagCache(user)
 
-    # Load favicons for newly imported bookmarks
-    tasks.schedule_bookmarks_without_favicons(user)
-    # Load previews for newly imported bookmarks
-    tasks.schedule_bookmarks_without_previews(user)
+        batches = _get_batches(netscape_bookmarks, BATCH_SIZE)
+
+        for batch_index, batch in enumerate(batches):
+            batch_success, batch_failed = _import_batch_with_transaction(
+                batch, user, options, tag_cache
+            )
+            result.total += len(batch)
+            result.success += batch_success
+            result.failed += batch_failed
+
+            import_session.processed_bookmarks += len(batch)
+            import_session.success_count += batch_success
+            import_session.failed_count += batch_failed
+            import_session.save()
+
+        import_session.status = ImportSession.STATUS_COMPLETED
+        import_session.save()
+
+        tasks.schedule_bookmarks_without_favicons(user)
+        tasks.schedule_bookmarks_without_previews(user)
+
+    except Exception as e:
+        import_session.status = ImportSession.STATUS_FAILED
+        import_session.error_message = str(e)
+        import_session.save()
+        logger.exception(f"Import failed at session {import_session.id}")
+        raise
 
     end = timezone.now()
     logger.debug(f"Import duration: {end - import_start}")
 
     return result
+
+
+def _import_batch_with_transaction(
+    netscape_bookmarks: list[NetscapeBookmark],
+    user: User,
+    options: ImportOptions,
+    tag_cache: TagCache,
+) -> tuple[int, int]:
+    with transaction.atomic():
+        return _import_batch_internal(netscape_bookmarks, user, options, tag_cache)
+
+
+def _import_batch_internal(
+    netscape_bookmarks: list[NetscapeBookmark],
+    user: User,
+    options: ImportOptions,
+    tag_cache: TagCache,
+) -> tuple[int, int]:
+    batch_urls = [bookmark.href for bookmark in netscape_bookmarks]
+    existing_bookmarks = Bookmark.objects.filter(owner=user, url__in=batch_urls)
+
+    bookmarks_to_create = []
+    bookmarks_to_update = []
+    success = 0
+    failed = 0
+
+    for netscape_bookmark in netscape_bookmarks:
+        try:
+            bookmark = next(
+                (
+                    bookmark
+                    for bookmark in existing_bookmarks
+                    if bookmark.url == netscape_bookmark.href
+                ),
+                None,
+            )
+            if not bookmark:
+                bookmark = Bookmark(owner=user)
+                is_update = False
+            else:
+                is_update = True
+
+            _copy_bookmark_data(netscape_bookmark, bookmark, options)
+            bookmark.clean_fields(exclude=["owner"])
+
+            if is_update:
+                bookmarks_to_update.append(bookmark)
+            else:
+                bookmarks_to_create.append(bookmark)
+
+            success += 1
+        except Exception:
+            shortened_bookmark_tag_str = str(netscape_bookmark)[:100] + "..."
+            logging.exception("Error importing bookmark: " + shortened_bookmark_tag_str)
+            failed += 1
+
+    if bookmarks_to_update:
+        Bookmark.objects.bulk_update(
+            bookmarks_to_update,
+            [
+                "url",
+                "url_normalized",
+                "date_added",
+                "date_modified",
+                "unread",
+                "shared",
+                "title",
+                "description",
+                "notes",
+            ],
+        )
+
+    if bookmarks_to_create:
+        Bookmark.objects.bulk_create(bookmarks_to_create)
+
+    _assign_tags_to_batch(netscape_bookmarks, user, tag_cache, batch_urls)
+
+    return success, failed
+
+
+def _assign_tags_to_batch(
+    netscape_bookmarks: list[NetscapeBookmark],
+    user: User,
+    tag_cache: TagCache,
+    batch_urls: list[str],
+):
+    existing_bookmarks = Bookmark.objects.filter(owner=user, url__in=batch_urls)
+
+    BookmarkToTagRelationShip = Bookmark.tags.through
+    relationships = []
+
+    for netscape_bookmark in netscape_bookmarks:
+        bookmark = next(
+            (
+                bookmark
+                for bookmark in existing_bookmarks
+                if bookmark.url == netscape_bookmark.href
+            ),
+            None,
+        )
+
+        if not bookmark:
+            shortened_bookmark_tag_str = str(netscape_bookmark)[:100] + "..."
+            logging.warning(
+                f"Failed to assign tags to the bookmark: {shortened_bookmark_tag_str}. Could not find bookmark by URL."
+            )
+            continue
+
+        tags = tag_cache.get_all(netscape_bookmark.tag_names)
+        for tag in tags:
+            relationships.append(BookmarkToTagRelationShip(bookmark=bookmark, tag=tag))
+
+    if relationships:
+        BookmarkToTagRelationShip.objects.bulk_create(relationships, ignore_conflicts=True)
 
 
 def _create_missing_tags(netscape_bookmarks: list[NetscapeBookmark], user: User):
@@ -127,110 +268,6 @@ def _get_batches(items: list, batch_size: int):
         offset = offset + batch_size
 
     return batches
-
-
-def _import_batch(
-    netscape_bookmarks: list[NetscapeBookmark],
-    user: User,
-    options: ImportOptions,
-    tag_cache: TagCache,
-    result: ImportResult,
-):
-    # Query existing bookmarks
-    batch_urls = [bookmark.href for bookmark in netscape_bookmarks]
-    existing_bookmarks = Bookmark.objects.filter(owner=user, url__in=batch_urls)
-
-    # Create or update bookmarks from parsed Netscape bookmarks
-    bookmarks_to_create = []
-    bookmarks_to_update = []
-
-    for netscape_bookmark in netscape_bookmarks:
-        result.total = result.total + 1
-        try:
-            # Lookup existing bookmark by URL, or create new bookmark if there is no bookmark for that URL yet
-            bookmark = next(
-                (
-                    bookmark
-                    for bookmark in existing_bookmarks
-                    if bookmark.url == netscape_bookmark.href
-                ),
-                None,
-            )
-            if not bookmark:
-                bookmark = Bookmark(owner=user)
-                is_update = False
-            else:
-                is_update = True
-            # Copy data from parsed bookmark
-            _copy_bookmark_data(netscape_bookmark, bookmark, options)
-            # Validate bookmark fields, exclude owner to prevent n+1 database query,
-            # also there is no specific validation on owner
-            bookmark.clean_fields(exclude=["owner"])
-            # Schedule for update or insert
-            if is_update:
-                bookmarks_to_update.append(bookmark)
-            else:
-                bookmarks_to_create.append(bookmark)
-
-            result.success = result.success + 1
-        except Exception:
-            shortened_bookmark_tag_str = str(netscape_bookmark)[:100] + "..."
-            logging.exception("Error importing bookmark: " + shortened_bookmark_tag_str)
-            result.failed = result.failed + 1
-
-    # Bulk update bookmarks in DB
-    Bookmark.objects.bulk_update(
-        bookmarks_to_update,
-        [
-            "url",
-            "url_normalized",
-            "date_added",
-            "date_modified",
-            "unread",
-            "shared",
-            "title",
-            "description",
-            "notes",
-            "owner",
-        ],
-    )
-    # Bulk insert new bookmarks into DB
-    Bookmark.objects.bulk_create(bookmarks_to_create)
-
-    # Bulk assign tags
-    # In Django 3, bulk_create does not return the auto-generated IDs when bulk inserting,
-    # so we have to reload the inserted bookmarks, and match them to the parsed bookmarks by URL
-    existing_bookmarks = Bookmark.objects.filter(owner=user, url__in=batch_urls)
-
-    BookmarkToTagRelationShip = Bookmark.tags.through
-    relationships = []
-
-    for netscape_bookmark in netscape_bookmarks:
-        # Lookup bookmark by URL again
-        bookmark = next(
-            (
-                bookmark
-                for bookmark in existing_bookmarks
-                if bookmark.url == netscape_bookmark.href
-            ),
-            None,
-        )
-
-        if not bookmark:
-            # Something is wrong, we should have just created this bookmark
-            shortened_bookmark_tag_str = str(netscape_bookmark)[:100] + "..."
-            logging.warning(
-                f"Failed to assign tags to the bookmark: {shortened_bookmark_tag_str}. Could not find bookmark by URL."
-            )
-            continue
-
-        # Get tag models by string, schedule inserts for bookmark -> tag associations
-        tags = tag_cache.get_all(netscape_bookmark.tag_names)
-        for tag in tags:
-            relationships.append(BookmarkToTagRelationShip(bookmark=bookmark, tag=tag))
-
-    # Insert all bookmark -> tag associations at once, should ignore errors if association already exists
-    BookmarkToTagRelationShip.objects.bulk_create(relationships, ignore_conflicts=True)
 
 
 def _copy_bookmark_data(

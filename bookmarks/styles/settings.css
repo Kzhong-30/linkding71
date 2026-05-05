@@ -18,7 +18,7 @@
     box-sizing: border-box;
   }
 
-  .input-group > input[type="submit"] {
+  .input-group > input[type='submit'] {
     height: auto;
   }
 
@@ -29,4 +29,81 @@
   & .form-group {
     margin-bottom: var(--unit-4);
   }
+}
+
+.progress-container {
+  background-color: var(--bg-color-secondary);
+  border-radius: var(--border-radius);
+  padding: var(--unit-4);
+  margin-bottom: var(--unit-4);
+
+  .progress-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: var(--unit-3);
+
+    .progress-label {
+      font-weight: var(--font-weight-bold);
+      color: var(--text-color-primary);
+    }
+
+    .progress-stats {
+      color: var(--text-color-secondary);
+      font-size: var(--font-size-sm);
+    }
+  }
+
+  .progress-bar {
+    height: var(--unit-3);
+    background-color: var(--bg-color-tertiary);
+    border-radius: var(--border-radius);
+    overflow: hidden;
+    margin-bottom: var(--unit-3);
+
+    .progress-fill {
+      height: 100%;
+      background-color: var(--accent-color);
+      border-radius: var(--border-radius);
+      transition: width 0.3s ease;
+    }
+  }
+
+  .progress-details {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: var(--font-size-sm);
+    color: var(--text-color-secondary);
+
+    .progress-pending {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--unit-2);
+    }
+
+    .btn-retry-failed {
+      background-color: var(--error-color);
+      color: var(--text-color-on-accent);
+      padding: var(--unit-1) var(--unit-3);
+      font-size: var(--font-size-sm);
+      border: none;
+      border-radius: var(--border-radius);
+      cursor: pointer;
+      transition: opacity 0.2s ease;
+
+      &:hover {
+        opacity: 0.9;
+      }
+    }
+  }
+}
+
+.text-error {
+  color: var(--error-color);
+}
+
+.btn-sm {
+  padding: var(--unit-1) var(--unit-3);
+  font-size: var(--font-size-sm);
 }

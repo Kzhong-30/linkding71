@@ -6,6 +6,9 @@
 {% block content %}
   <main class="settings-page" aria-labelledby="main-heading">
     <h1 id="main-heading">Settings</h1>
+    {# Progress bar #}
+    <ld-progress-bar progress="0" total="0" pending="0" complete="0" failed="0"></ld-progress-bar>
+
     {# Profile section #}
     {% if success_message %}<div class="toast toast-success mb-4">{{ success_message }}</div>{% endif %}
     {% if error_message %}<div class="toast toast-error mb-4">{{ error_message }}</div>{% endif %}

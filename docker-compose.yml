@@ -1,11 +1,71 @@
 services:
-  linkding:
-    container_name: "${LD_CONTAINER_NAME:-linkding}"
-    image: sissbruecker/linkding:latest
+  redis:
+    container_name: '${LD_CONTAINER_NAME:-linkding}_redis'
+    image: redis:7-alpine
     ports:
-      - "${LD_HOST_PORT:-9090}:9090"
+      - '6379:6379'
     volumes:
-      - "${LD_HOST_DATA_DIR:-./data}:/etc/linkding/data"
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  linkding:
+    container_name: '${LD_CONTAINER_NAME:-linkding}'
+    build:
+      context: .
+      dockerfile: docker/default.Dockerfile
+    ports:
+      - '${LD_HOST_PORT:-9090}:9090'
+    volumes:
+      - '${LD_HOST_DATA_DIR:-./data}:/etc/linkding/data'
     env_file:
       - .env
+    environment:
+      - LD_USE_CELERY=True
+      - LD_REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - redis
     restart: unless-stopped
+
+  celery-worker:
+    container_name: '${LD_CONTAINER_NAME:-linkding}_celery_worker'
+    build:
+      context: .
+      dockerfile: docker/default.Dockerfile
+    command: celery -A bookmarks worker --loglevel=info --concurrency=2
+    volumes:
+      - '${LD_HOST_DATA_DIR:-./data}:/etc/linkding/data'
+    env_file:
+      - .env
+    environment:
+      - LD_USE_CELERY=True
+      - LD_REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - redis
+      - linkding
+    restart: unless-stopped
+
+  celery-beat:
+    container_name: '${LD_CONTAINER_NAME:-linkding}_celery_beat'
+    build:
+      context: .
+      dockerfile: docker/default.Dockerfile
+    command: celery -A bookmarks beat --loglevel=info
+    volumes:
+      - '${LD_HOST_DATA_DIR:-./data}:/etc/linkding/data'
+    env_file:
+      - .env
+    environment:
+      - LD_USE_CELERY=True
+      - LD_REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - redis
+      - linkding
+    restart: unless-stopped
+
+volumes:
+  redis_data:

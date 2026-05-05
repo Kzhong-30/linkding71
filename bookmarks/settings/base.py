@@ -50,6 +50,7 @@ INSTALLED_APPS = [
     "rest_framework.authtoken",
     "huey.contrib.djhuey",
     "mozilla_django_oidc",
+    "django_celery_results",
 ]
 
 MIDDLEWARE = [
@@ -179,6 +180,65 @@ HUEY = {
         "health_check_interval": 10,
     },
 }
+
+# Celery configuration
+LD_REDIS_URL = os.getenv("LD_REDIS_URL", "redis://localhost:6379/0")
+
+CELERY_BROKER_URL = LD_REDIS_URL
+CELERY_RESULT_BACKEND = "django-db"
+CELERY_CACHE_BACKEND = "default"
+
+CELERY_ACCEPT_CONTENT = ["json"]
+CELERY_TASK_SERIALIZER = "json"
+CELERY_RESULT_SERIALIZER = "json"
+CELERY_TIMEZONE = os.getenv("TZ", "UTC")
+CELERY_ENABLE_UTC = True
+
+CELERY_TASK_DEFAULT_QUEUE = "default"
+CELERY_TASK_DEFAULT_EXCHANGE = "default"
+CELERY_TASK_DEFAULT_ROUTING_KEY = "default"
+
+CELERY_TASK_QUEUES = {
+    "default": {
+        "exchange": "default",
+        "routing_key": "default",
+        "queue_arguments": {
+            "x-dead-letter-exchange": "dead_letter",
+            "x-dead-letter-routing-key": "dead_letter",
+        },
+    },
+    "snapshots": {
+        "exchange": "snapshots",
+        "routing_key": "snapshots",
+        "queue_arguments": {
+            "x-dead-letter-exchange": "dead_letter",
+            "x-dead-letter-routing-key": "dead_letter",
+        },
+    },
+    "dead_letter": {
+        "exchange": "dead_letter",
+        "routing_key": "dead_letter",
+    },
+}
+
+CELERY_TASK_ROUTES = {
+    "bookmarks.tasks.create_html_snapshot_task": {"queue": "snapshots"},
+    "bookmarks.tasks.load_favicon_task": {"queue": "default"},
+    "bookmarks.tasks.load_preview_image_task": {"queue": "default"},
+    "bookmarks.tasks.refresh_metadata_task": {"queue": "default"},
+    "bookmarks.tasks.create_web_archive_snapshot_task": {"queue": "default"},
+}
+
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_WORKER_MAX_TASKS_PER_CHILD = 100
+CELERY_TASK_SOFT_TIME_LIMIT = 300
+CELERY_TASK_TIME_LIMIT = 360
+
+LD_CELERY_MAX_RETRIES = int(os.getenv("LD_CELERY_MAX_RETRIES", 3))
+LD_CELERY_RETRY_DELAY = int(os.getenv("LD_CELERY_RETRY_DELAY", 60))
+LD_CELERY_RETRY_BACKOFF = int(os.getenv("LD_CELERY_RETRY_BACKOFF", 4))
+
+LD_USE_CELERY = os.getenv("LD_USE_CELERY", "False").lower() in ("true", "1", "yes")
 
 # Disable login form if configured
 LD_DISABLE_LOGIN_FORM = os.getenv("LD_DISABLE_LOGIN_FORM", False) in (

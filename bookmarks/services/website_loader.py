@@ -10,6 +10,15 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
+MAX_REDIRECTS = 3
+DEFAULT_TIMEOUT = 10
+
+
+def create_http_session() -> requests.Session:
+    session = requests.Session()
+    session.max_redirects = MAX_REDIRECTS
+    return session
+
 
 @dataclass
 class WebsiteMetadata:
@@ -99,26 +108,27 @@ def load_page(url: str):
     content = None
     iteration = 0
     # Use with to ensure request gets closed even if it's only read partially
-    with requests.get(url, timeout=10, headers=headers, stream=True) as r:
-        for chunk in r.iter_content(chunk_size=CHUNK_SIZE):
-            size += len(chunk)
-            iteration = iteration + 1
-            content = chunk if content is None else content + chunk
+    with create_http_session() as session:
+        with session.get(url, timeout=DEFAULT_TIMEOUT, headers=headers, stream=True) as r:
+            for chunk in r.iter_content(chunk_size=CHUNK_SIZE):
+                size += len(chunk)
+                iteration = iteration + 1
+                content = chunk if content is None else content + chunk
 
-            logger.debug(f"Loaded chunk (iteration={iteration}, total={size / 1024})")
+                logger.debug(f"Loaded chunk (iteration={iteration}, total={size / 1024})")
 
-            # Stop reading if we have parsed end of head tag
-            end_of_head = b"</head>"
-            if end_of_head in content:
-                logger.debug(f"Found closing head tag after {size} bytes")
-                content = content.split(end_of_head)[0] + end_of_head
-                break
-            # Stop reading if we exceed limit
-            if size > MAX_CONTENT_LIMIT:
-                logger.debug(f"Cancel reading document after {size} bytes")
-                break
-        if hasattr(r, "_content_consumed"):
-            logger.debug(f"Request consumed: {r._content_consumed}")
+                # Stop reading if we have parsed end of head tag
+                end_of_head = b"</head>"
+                if end_of_head in content:
+                    logger.debug(f"Found closing head tag after {size} bytes")
+                    content = content.split(end_of_head)[0] + end_of_head
+                    break
+                # Stop reading if we exceed limit
+                if size > MAX_CONTENT_LIMIT:
+                    logger.debug(f"Cancel reading document after {size} bytes")
+                    break
+            if hasattr(r, "_content_consumed"):
+                logger.debug(f"Request consumed: {r._content_consumed}")
 
     # Use charset_normalizer to determine encoding that best matches the response content
     # Several sites seem to specify the response encoding incorrectly, so we ignore it and use custom logic instead
@@ -141,32 +151,34 @@ def fake_request_headers():
     }
 
 
-def detect_content_type(url: str, timeout: int = 10) -> str | None:
+def detect_content_type(url: str, timeout: int = DEFAULT_TIMEOUT) -> str | None:
     """Make HEAD request to detect content type of URL. Returns None on failure."""
     headers = fake_request_headers()
 
     try:
-        response = requests.head(
-            url, headers=headers, timeout=timeout, allow_redirects=True
-        )
-        if response.status_code == 200:
-            return (
-                response.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        with create_http_session() as session:
+            response = session.head(
+                url, headers=headers, timeout=timeout, allow_redirects=True
             )
+            if response.status_code == 200:
+                return (
+                    response.headers.get("Content-Type", "").split(";")[0].strip().lower()
+                )
     except requests.RequestException:
         pass
 
     try:
-        with requests.get(
-            url, headers=headers, timeout=timeout, stream=True, allow_redirects=True
-        ) as response:
-            if response.status_code == 200:
-                return (
-                    response.headers.get("Content-Type", "")
-                    .split(";")[0]
-                    .strip()
-                    .lower()
-                )
+        with create_http_session() as session:
+            with session.get(
+                url, headers=headers, timeout=timeout, stream=True, allow_redirects=True
+            ) as response:
+                if response.status_code == 200:
+                    return (
+                        response.headers.get("Content-Type", "")
+                        .split(";")[0]
+                        .strip()
+                        .lower()
+                    )
     except requests.RequestException:
         pass
 

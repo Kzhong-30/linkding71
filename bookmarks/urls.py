@@ -11,6 +11,7 @@ from bookmarks.views import bookmarks as bookmarks_views
 from bookmarks.views import bundles as bundles_views
 from bookmarks.views import settings as settings_views
 from bookmarks.views import tags as tags_views
+from bookmarks.views import tasks as tasks_views
 from bookmarks.views import toasts as toasts_views
 from bookmarks.views.custom_css import custom_css as custom_css_view
 from bookmarks.views.health import health as health_view
@@ -86,6 +87,12 @@ urlpatterns = [
     ),
     path("settings/import", settings_views.bookmark_import, name="settings.import"),
     path("settings/export", settings_views.bookmark_export, name="settings.export"),
+    # Tasks
+    path("tasks/progress", tasks_views.task_progress, name="tasks.progress"),
+    path("tasks/snapshot-status", tasks_views.snapshot_status, name="tasks.snapshot_status"),
+    path("tasks/retry-failed-snapshots", tasks_views.retry_failed_snapshots, name="tasks.retry_failed_snapshots"),
+    path("tasks/bulk-resnapshot", tasks_views.bulk_resnapshot, name="tasks.bulk_resnapshot"),
+    path("tasks/bookmarks/<int:bookmark_id>/resnapshot", tasks_views.resnapshot_bookmark, name="tasks.resnapshot_bookmark"),
     # Toasts
     path("toasts/acknowledge", toasts_views.acknowledge, name="toasts.acknowledge"),
     # API

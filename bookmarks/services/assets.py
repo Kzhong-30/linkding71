@@ -11,6 +11,7 @@ from django.utils import formats, timezone
 from bookmarks.models import Bookmark, BookmarkAsset
 from bookmarks.services import singlefile
 from bookmarks.services.website_loader import (
+    create_http_session,
     detect_content_type,
     fake_request_headers,
     is_pdf_content_type,
@@ -96,24 +97,26 @@ def _create_pdf_snapshot(asset: BookmarkAsset):
     headers = fake_request_headers()
     timeout = 60
 
-    with requests.get(url, headers=headers, stream=True, timeout=timeout) as response:
-        response.raise_for_status()
+    with create_http_session() as session:
+        session.max_redirects = 5
+        with session.get(url, headers=headers, stream=True, timeout=timeout) as response:
+            response.raise_for_status()
 
-        # Check Content-Length header if available
-        content_length = response.headers.get("Content-Length")
-        if content_length and int(content_length) > max_size:
-            raise PdfTooLargeError(
-                f"PDF size ({content_length} bytes) exceeds limit ({max_size} bytes)"
-            )
+            # Check Content-Length header if available
+            content_length = response.headers.get("Content-Length")
+            if content_length and int(content_length) > max_size:
+                raise PdfTooLargeError(
+                    f"PDF size ({content_length} bytes) exceeds limit ({max_size} bytes)"
+                )
 
-        # Download in chunks, tracking size
-        downloaded_size = 0
-        with open(temp_filepath, "wb") as f:
-            for chunk in response.iter_content(chunk_size=8192):
-                downloaded_size += len(chunk)
-                if downloaded_size > max_size:
-                    raise PdfTooLargeError(f"PDF size exceeds limit ({max_size} bytes)")
-                f.write(chunk)
+            # Download in chunks, tracking size
+            downloaded_size = 0
+            with open(temp_filepath, "wb") as f:
+                for chunk in response.iter_content(chunk_size=8192):
+                    downloaded_size += len(chunk)
+                    if downloaded_size > max_size:
+                        raise PdfTooLargeError(f"PDF size exceeds limit ({max_size} bytes)")
+                    f.write(chunk)
 
     # Store as gzip in asset folder
     filename = _generate_asset_filename(asset, url, "pdf.gz")
